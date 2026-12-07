@@ -1,16 +1,27 @@
-# CA_1 demand forecasts — trial app
+# CA_1 Stock Planner (trial)
 
-Streamlit prototype for the MLBA final project: 13-week demand forecasts, 80/90/95% ranges and suggested stock levels for the 3,045 products of Walmart store CA_1 (M5 competition data, weekly sales Jan 2011 – May 2016).
+Weekly demand forecasts and suggested shelf stock for 3,045 products at Walmart store CA_1
+(M5 competition data, weekly sales Jan 2011 - May 2016). MLBA final project, trial version.
 
-**Pages**
-- **Product forecast** — pick a product (filter by cluster, category, department); see past sales, the forecast and its ranges, and the stock level for a chosen service level (80–99%). Switch to *Test* to compare the forecast with what actually sold in the last 13 weeks.
-- **Cluster overview** — the four selling-behaviour clusters, the model each uses, its accuracy, and how often the ranges held actual sales.
-- **Model comparison** — accuracy of all 12 models in each cluster (Croston/SBA, Prophet, naive baselines) against the per-cluster choice.
+Live app: https://trial-forecast-app.streamlit.app
 
-**Data** — all forecasts, ranges and accuracy figures come from the team notebook (Update 5); files are copied from the team repo `adamyee-cmu/msba-46887-final-project`. The only calculation in the app is the stock level: forecast + the service-level quantile of past errors × the product's recent average weekly sales, rounded up.
+## Pages
+- **Plan stock for a product**: pick a product and how often stock should cover demand; get the units
+  to keep on the shelf each week, the forecast chart, and a downloadable weekly plan. Switch to
+  *Last 13 weeks* to see how the forecast did on weeks that already happened.
+- **Product groups**: the four sales-pattern groups, the method each uses and how reliable it is.
+- **Forecast accuracy**: every method's scores (MASE, WAPE, bias) by group.
+- **Help & FAQ**: quick start, chart guide, FAQ, glossary and limits. A 1-minute tour opens on the
+  first visit and can be restarted from the Help button on any page.
 
-**Run locally**
-```bash
+## Files
+- `app.py`, `.streamlit/config.toml` (theme)
+- `app_forecasts.parquet`, `app_resid_quantiles.parquet`, `app_metrics.csv`, `app_coverage.csv`,
+  `app_chosen.csv`: outputs of the team notebook
+- `item_clusters.csv`, `item_features.csv`, `weekly_clean.csv` (weekly sales history)
+
+## Run locally
+```
 pip install -r requirements.txt
 streamlit run app.py
 ```
