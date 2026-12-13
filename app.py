@@ -8,6 +8,8 @@ Version 2 (UX pass for non-technical users): first-visit tour, Help & FAQ page,
 "?" help on every page, plain-language labels, one answer box, colour cues that
 carry meaning, a theme with the Inter font, and loading placeholders.
 """
+import os
+
 import altair as alt
 import numpy as np
 import pandas as pd
@@ -33,7 +35,6 @@ CLUSTER_ICON = {
 }
 CATEGORY_NAME = {'FOODS': 'Food', 'HOUSEHOLD': 'Household', 'HOBBIES': 'Hobbies'}
 WINDOW_DATES = {'test': '20 Feb - 14 May 2016', 'future': '21 May - 13 Aug 2016'}
-PERIODS = {'future': 'Next 13 weeks', 'test': 'Last 13 weeks'}
 SAFETY_LEVELS = [80, 85, 90, 95, 97, 99]
 
 # One accent (blue) for the forecast and controls; other colours carry a meaning.
@@ -53,6 +54,7 @@ CSS = """
 .stepdots {display:flex;gap:6px;margin:2px 0 10px}
 .stepdots b {width:22px;height:5px;border-radius:3px;background:#D5DEE9}
 .stepdots b.on {background:#1F5FAD}
+.answer p.order {margin-top:10px;padding-top:10px;border-top:1px solid #CFDFF2;color:#12355F}
 .brand {font-weight:700;font-size:1.15rem;color:#12355F;margin-bottom:0}
 </style>
 """
@@ -168,27 +170,30 @@ TOUR = [
     ('Welcome to the Stock Planner',
      'This tool suggests **how many units of a product to keep on the shelf each week** at '
      'Walmart store CA_1. It learns from 5 years of weekly sales and looks 13 weeks ahead.\n\n'
-     'This tour takes about a minute. You can skip it and reopen it any time from **Help**.'),
+     'This tour takes about a minute. You can skip it and reopen it any time from **Help**.', None),
     ('Pick a product',
-     'Type a product code in the **Product** box, for example *FOODS_3_586*.\n\n'
-     'Not sure which one? Open **Narrow the list** to filter by sales pattern, category '
-     'or department first.'),
+     'Type a product code in the **Product** box, for example *FOODS_3_586*. Not sure which one? '
+     'Open **Narrow the list** to filter by sales pattern, category or department first.',
+     'tour_product'),
     ('Choose how safe you want to be',
-     'The **Cover demand in** slider sets how often the shelf should have enough.\n\n'
-     '**95% of weeks** means about 1 week in 20 could still run short. A higher setting '
-     'means fewer empty shelves but more stock to hold.'),
+     '**Cover demand in** sets how often the shelf should have enough. 95% means about 1 week in 20 '
+     'could still run short. If you enter **Units on hand now**, the app also tells you how much '
+     'to order.', 'tour_safety'),
     ('Read your answer',
-     'The **blue box** is the number to plan with: units to keep on the shelf each week.\n\n'
-     'The chart below it shows past sales (grey), the forecast (blue line), the likely '
-     'range (blue shading) and the suggested stock (green dashed line).'),
-    ('Check how it did before',
-     'Under **Show**, pick **Last 13 weeks** to test the forecast on weeks that '
-     'already happened. Orange shows what really sold, and the table flags any week the '
-     'shelf would have run short.'),
+     'The **blue box** is the number to plan with: units to keep on the shelf each week, the '
+     'safety buffer inside it and, if you entered stock on hand, how much to order.',
+     'tour_answer'),
+    ('Compare before you choose',
+     '**Compare safety levels** shows how much stock each level needs and how often it would '
+     'have been enough last quarter, so you can spot when extra safety costs a lot of extra stock.',
+     'tour_compare'),
+    ('See the past and the forecast together',
+     'One chart shows past sales (grey), an **accuracy check** where the forecast is replayed on '
+     'weeks that already happened (orange is what really sold), and the next 13 weeks (blue), '
+     'with the suggested stock as a green dashed line.', 'tour_chart'),
     ('Help is always one click away',
-     'Click **Help** (the **?** button at the top right of every page) for page tips, or '
-     'open **Help & FAQ** in the menu for a short guide, a glossary of terms and answers '
-     'to common questions.'),
+     'Click **Help** at the top right of any page for tips, or open **Help & FAQ** in the menu for '
+     'a short guide, a glossary and answers to common questions.', 'tour_help'),
 ]
 
 
@@ -206,11 +211,13 @@ def _tour_move(d):
 @st.dialog('Quick tour', width='medium', on_dismiss=_tour_close)
 def tour():
     i = st.session_state.get('tour_step', 0)
-    title, body = TOUR[i]
+    title, body, img = TOUR[i]
     dots = ''.join(f'<b class="{"on" if k <= i else ""}"></b>' for k in range(len(TOUR)))
     st.html(f'<div class="stepdots" aria-hidden="true">{dots}</div>')
     st.caption(f'Step {i + 1} of {len(TOUR)}')
     st.subheader(title)
+    if img and os.path.exists(f'assets/{img}.webp'):
+        st.image(f'assets/{img}.webp', width='content')
     st.markdown(body)
     st.space('small')
     left, right = st.columns([1, 1], vertical_alignment='center')
@@ -237,7 +244,7 @@ def page_header(title, subtitle, tips):
     """Title on the left, a '?' Help popover on the right with tips for this page."""
     left, right = st.columns([5, 1], vertical_alignment='bottom')
     left.title(title)
-    with right.container(horizontal=True, horizontal_alignment='right'):
+    with right.container(horizontal=True, horizontal_alignment='right', key=f'tour_help_{title[:4]}'):
         with st.popover('Help', icon=':material/help:', help='Tips for this page'):
             st.markdown('**On this page**')
             st.markdown(tips)
@@ -264,15 +271,26 @@ def _clear_filters():
         st.session_state[k] = 'All'
 
 
+def stock_for(item, window, service):
+    rows = fc[(fc['item_id'] == item) & (fc['window'] == window)].sort_values('h').copy()
+    if not rows.empty:
+        rows['stock'] = stock_levels(rows, qt, window, service)
+    return rows
+
+
+def fmt_units(x):
+    return f'{x:,.1f}' if x < 10 else f'{x:,.0f}'
+
+
 def plan_page():
     page_header(
         'Plan stock for a product',
         'Pick a product and how safe you want to be. You get the units to keep on the shelf '
-        'each week.',
+        'each week, and how much to order if you enter what you have now.',
         '- **Product**: type a code, or use *Narrow the list*.\n'
-        '- **Show**: next 13 weeks, or the last 13 weeks to check accuracy.\n'
         '- **Cover demand in**: higher = fewer empty shelves, more stock.\n'
-        '- The **blue box** is the number to use.')
+        '- **Units on hand now** (optional): turns the shelf target into an order.\n'
+        '- The **blue box** is the number to use. *Compare safety levels* shows the trade-off.')
 
     with st.container(border=True):
         with st.expander('Narrow the list (optional)', icon=':material/filter_list:'):
@@ -295,160 +313,215 @@ def plan_page():
             return
 
         default = options.index('FOODS_3_586') if 'FOODS_3_586' in options else 0
-        c1, c2, c3 = st.columns([1.25, 1.1, 1], gap='medium')
-        item = c1.selectbox(
-            f'Product ({len(options):,} to choose from)', options, index=default,
-            format_func=lambda i: f"{i}  ·  {items.at[i, 'cluster_name'].split(',')[0]} seller",
-            help='Type part of a code to search, for example "FOODS_3".')
-        window = c2.segmented_control('Show', list(PERIODS), default='future', required=True,
-                                      format_func=lambda k: PERIODS[k], width='stretch',
-                                      help='Next 13 weeks: the forecast to plan with. '
-                                           'Last 13 weeks: how the same method did on weeks that '
-                                           'already happened.')
-        pct = c3.select_slider('Cover demand in', SAFETY_LEVELS, value=95,
-                               format_func=lambda v: f'{v}% of weeks',
-                               help='How often the shelf should have enough. 95% means about 1 '
-                                    'week in 20 could still run short.')
+        c1, c2 = st.columns([1.1, 1.4], gap='medium')
+        with c1.container(key='tour_product'):
+            item = st.selectbox(
+                f'Product ({len(options):,} to choose from)', options, index=default,
+                format_func=lambda i: f"{i}  ·  {items.at[i, 'cluster_name'].split(',')[0]} seller",
+                help='Type part of a code to search, for example "FOODS_3".')
+        with c2.container(key='tour_safety'):
+            s1, s2 = st.columns([1.4, 1], gap='medium')
+            pct = s1.select_slider('Cover demand in', SAFETY_LEVELS, value=95,
+                                   format_func=lambda v: f'{v}% of weeks',
+                                   help='How often the shelf should have enough. 95% means about 1 '
+                                        'week in 20 could still run short.')
+            on_hand = s2.number_input('Units on hand now (optional)', min_value=0, step=1,
+                                      value=None, placeholder='e.g. 120',
+                                      help='Enter what is on the shelf and in the back room to get '
+                                           'an order suggestion.')
         service = pct / 100
 
-    rows = fc[(fc['item_id'] == item) & (fc['window'] == window)].sort_values('h').copy()
-    if rows.empty:
-        st.warning(f'There is no forecast for {item} in this period. Pick another product.',
-                   icon=':material/info:')
+    fut = stock_for(item, 'future', service)
+    tst = stock_for(item, 'test', service)
+    if fut.empty:
+        st.warning(f'There is no forecast for {item}. Pick another product.', icon=':material/info:')
         return
-    cluster, config = rows['cluster_name'].iloc[0], rows['config'].iloc[0]
-    rows['stock'] = stock_levels(rows, qt, window, service)
-    start = rows['week_start'].min()
-    past = hist[(hist['item_id'] == item) & (hist['week_start'] < start)
-                & (hist['week_start'] >= start - pd.Timedelta(weeks=52))]
-    lo, hi = int(rows['stock'].min()), int(rows['stock'].max())
+    cluster, config = fut['cluster_name'].iloc[0], fut['config'].iloc[0]
+    t_start, f_start = tst['week_start'].min(), fut['week_start'].min()
+    past = hist[(hist['item_id'] == item) & (hist['week_start'] < t_start)
+                & (hist['week_start'] >= t_start - pd.Timedelta(weeks=26))]
+    last13 = hist[(hist['item_id'] == item) & (hist['week_start'] < f_start)].tail(13)
+    lo, hi = int(fut['stock'].min()), int(fut['stock'].max())
     stock_txt = f'{lo:,}' if lo == hi else f'{lo:,}-{hi:,}'
-    weekly_fc = rows['forecast'].mean()
+    weekly_fc = fut['forecast'].mean()
+    buffer = max(lo - weekly_fc, 0)
     rel_label, rel_colour, rel_icon = reliability(cluster)
+    covered = int((tst['actual'] <= tst['stock']).sum())
 
     # ---- the answer ----
-    if window == 'future':
-        buffer = max(lo - weekly_fc, 0)
-        wk = f'{weekly_fc:,.1f}' if weekly_fc < 10 else f'{weekly_fc:,.0f}'
-        bf = f'{buffer:,.1f}' if buffer < 10 else f'{buffer:,.0f}'
+    order_html = ''
+    if on_hand is not None:
+        need = int(fut['stock'].iloc[0]) - int(on_hand)
+        order_html = (f'<p class="order">You have <b>{int(on_hand):,}</b> on hand, so '
+                      f'<b>order about {need:,} units</b> for the week of '
+                      f'{f_start:%d %b}.</p>' if need > 0 else
+                      f'<p class="order">You have <b>{int(on_hand):,}</b> on hand: that already '
+                      f'covers the shelf target, so <b>no order is needed</b> for the week of '
+                      f'{f_start:%d %b}.</p>')
+    with st.container(key='tour_answer'):
         st.html(f"""<div class="answer" role="status">
           <div class="eyebrow">Your answer · {WINDOW_DATES['future']}</div>
           <div class="big">Keep about {stock_txt} units <span>on the shelf each week</span></div>
-          <p>Expected sales are about <b>{wk} units a week</b>. The extra
-          <b>{bf} units</b> are a safety buffer, so the shelf should cover demand in about
-          <b>{pct} of every 100 weeks</b>.</p></div>""")
-    else:
-        covered = int((rows['actual'] <= rows['stock']).sum())
-        sold, fsum = rows['actual'].sum(), rows['forecast'].sum()
-        miss = (fsum - sold) / sold if sold else 0
-        st.html(f"""<div class="answer" role="status">
-          <div class="eyebrow">Accuracy check · {WINDOW_DATES['test']}</div>
-          <div class="big">{covered} of 13 weeks covered <span>with {stock_txt} units a week</span></div>
-          <p>The forecast expected <b>{fsum:,.0f} units</b> over these 13 weeks; <b>{sold:,.0f}</b>
-          actually sold ({'over' if miss > 0 else 'under'} by {abs(miss):.0%}).</p></div>""")
+          <p>Expected sales are about <b>{fmt_units(weekly_fc)} units a week</b>. The extra
+          <b>{fmt_units(buffer)} units</b> are a safety buffer, so the shelf should cover demand in
+          about <b>{pct} of every 100 weeks</b>.</p>{order_html}</div>""")
+    if on_hand is not None:
+        st.caption('Order = shelf target minus units on hand. It does not know about deliveries '
+                   'already on the way, delivery times or case sizes, so round to your case pack.')
+
+    # ---- overstock warning ----
+    s95 = int(stock_for(item, 'future', 0.95)['stock'].iloc[0])
+    ratio = lo / weekly_fc if weekly_fc > 0 else 0
+    if weekly_fc > 0 and ratio >= 3:
+        st.warning(f'**Watch for overstock.** At {pct}% you would keep {lo:,} units for about '
+                   f'{fmt_units(weekly_fc)} expected sales a week, which is {ratio:.0f} times what '
+                   f'is likely to sell. Extra stock ties up cash and shelf space and may expire. '
+                   f'Compare the levels below before choosing.', icon=':material/inventory:')
+    elif pct > 95 and s95 and lo / s95 >= 1.3:
+        st.warning(f'**Watch for overstock.** Going from 95% to {pct}% raises stock from '
+                   f'{s95:,} to {lo:,} units a week ({lo / s95 - 1:.0%} more) to cover a few rare '
+                   f'weeks. Compare the levels below before choosing.', icon=':material/inventory:')
 
     with st.container(horizontal=True, gap='small'):
-        st.badge(cluster, icon=CLUSTER_ICON[cluster], color='gray',
-                 help=CLUSTER_NOTE[cluster])
+        st.badge(cluster, icon=CLUSTER_ICON[cluster], color='gray', help=CLUSTER_NOTE[cluster])
         st.badge(rel_label, icon=rel_icon, color=rel_colour,
                  help='How tight the forecast range is for this product group. See Product groups.')
         st.badge(f'Method: {model_plain(config)}', icon=':material/function:', color='gray',
                  help=model_name(config))
 
     k1, k2, k3 = st.columns(3)
-    k1.metric('Expected sales, 13 weeks', f"{rows['forecast'].sum():,.0f} units")
-    if window == 'test':
-        k2.metric('Actually sold, 13 weeks', f"{rows['actual'].sum():,.0f} units")
-        short = int((rows['actual'] > rows['stock']).sum())
-        k3.metric('Weeks the shelf ran short', f'{short}',
-                  help='Weeks where real sales were above the suggested stock.')
-    else:
-        k2.metric('Sold in the last 13 weeks', f"{past.tail(13)['sales'].sum():,.0f} units")
-        k3.metric('Suggested stock per week', f'{stock_txt} units',
-                  help='Do not add the weekly numbers together: each week is planned on its own.')
+    k1.metric('Expected sales, next 13 weeks', f"{fut['forecast'].sum():,.0f} units")
+    k2.metric('Sold in the last 13 weeks', f"{last13['sales'].sum():,.0f} units")
+    k3.metric('Weeks covered, accuracy check', f'{covered} of 13',
+              help=f'If you had kept the suggested stock at {pct}% from {WINDOW_DATES["test"]}, '
+                   'this is how many weeks it would have been enough.')
 
-    # ---- chart ----
-    st.subheader('Sales and forecast')
-    legend = [('Past sales', C_PAST, 'line'), ('Forecast', C_FC, 'line'),
-              ('Likely range (80% and 95%)', C_FC, 'band'), ('Suggested stock', C_STOCK, 'dash')]
-    if window == 'test':
-        legend.insert(2, ('What actually sold', C_ACTUAL, 'line'))
-    chart_legend(legend)
+    # ---- compare safety levels ----
+    with st.container(key='tour_compare'):
+        st.subheader('Compare safety levels')
+        st.markdown(':gray[More safety means fewer empty shelves, but more stock to pay for and '
+                    'store. Your current choice is highlighted.]')
+        levels = sorted(set([80, 90, 95, 99, pct]))
+        hit = {lv: stock_hit_rate(lv / 100).get(cluster) for lv in levels}
+        comp = []
+        for lv in levels:
+            f_lv, t_lv = stock_for(item, 'future', lv / 100), stock_for(item, 'test', lv / 100)
+            s = int(f_lv['stock'].iloc[0])
+            comp.append({'Cover demand in': f'{lv}% of weeks',
+                         'Stock / week': s,
+                         'Buffer': max(s - weekly_fc, 0),
+                         '× expected sales': s / weekly_fc if weekly_fc > 0 else np.nan,
+                         'Covered, this product': f"{int((t_lv['actual'] <= t_lv['stock']).sum())} of 13 weeks",
+                         'Covered, similar products': hit[lv]})
+        comp = pd.DataFrame(comp)
+        sel = levels.index(pct)
+        styled = (comp.style
+                  .format({'Buffer': lambda v: fmt_units(v), '× expected sales': '{:.1f}×',
+                           'Covered, similar products': '{:.0%} of weeks',
+                           'Stock / week': '{:,}'})
+                  .apply(lambda r: ['background-color:#EEF4FB;font-weight:600' if r.name == sel else ''
+                                    for _ in r], axis=1))
+        st.dataframe(styled, hide_index=True, width='stretch', column_config={
+            'Buffer': st.column_config.Column(help='Safety buffer: units kept on top of expected sales.'),
+            '× expected sales': st.column_config.Column(
+                help='Stock divided by expected weekly sales. Above 3 means a lot of extra stock.'),
+            'Covered, this product': st.column_config.Column(
+                help='Weeks the stock would have been enough for this product in the accuracy check, 20 Feb - 14 May 2016.'),
+            'Covered, similar products': st.column_config.Column(
+                help='The same check across every product in this sales group last quarter: a much bigger sample.'),
+        })
+        st.caption('Thirteen weeks is a small sample for one product, so several levels can all show '
+                   '13 of 13. *Covered, similar products* pools every product in the group and is the better guide.')
 
-    base = alt.Chart(rows).encode(x=alt.X('week_start:T', title=None,
-                                          axis=alt.Axis(format='%b %Y', grid=False)))
-    band95 = base.mark_area(opacity=0.14, color=C_FC).encode(
-        y='lo_95:Q', y2='hi_95:Q',
-        tooltip=[alt.Tooltip('week_start:T', title='Week of', format='%d %b %Y'),
-                 alt.Tooltip('lo_95:Q', format=',.0f', title='Wide range, low'),
-                 alt.Tooltip('hi_95:Q', format=',.0f', title='Wide range, high')])
-    band80 = base.mark_area(opacity=0.22, color=C_FC).encode(y='lo_80:Q', y2='hi_80:Q')
-    line_fc = base.mark_line(color=C_FC, strokeWidth=2.5).encode(
-        y=alt.Y('forecast:Q', title='Units per week'),
-        tooltip=[alt.Tooltip('week_start:T', title='Week of', format='%d %b %Y'),
-                 alt.Tooltip('forecast:Q', format=',.1f', title='Forecast')])
-    line_stock = base.mark_line(color=C_STOCK, strokeDash=[6, 4], strokeWidth=2).encode(
-        y='stock:Q', tooltip=[alt.Tooltip('week_start:T', title='Week of', format='%d %b %Y'),
-                              alt.Tooltip('stock:Q', title='Suggested stock')])
-    line_hist = alt.Chart(past).mark_line(color=C_PAST, strokeWidth=1.6).encode(
-        x='week_start:T', y='sales:Q',
-        tooltip=[alt.Tooltip('week_start:T', title='Week of', format='%d %b %Y'),
-                 alt.Tooltip('sales:Q', title='Sold')])
-    rule = alt.Chart(pd.DataFrame({'d': [start]})).mark_rule(color='#9AA5B1', strokeDash=[2, 3]).encode(x='d:T')
-    label = alt.Chart(pd.DataFrame({'d': [start], 't': ['Forecast starts']})).mark_text(
-        align='left', dx=5, dy=-6, color='#52606D', fontSize=11).encode(
-        x='d:T', y=alt.value(8), text='t:N')
-    layers = [band95, band80, line_hist, rule, label, line_fc, line_stock]
-    if window == 'test':
-        layers.append(base.mark_line(color=C_ACTUAL, strokeWidth=2, point=alt.OverlayMarkDef(size=36)).encode(
-            y='actual:Q', tooltip=[alt.Tooltip('week_start:T', title='Week of', format='%d %b %Y'),
-                                   alt.Tooltip('actual:Q', title='Actually sold')]))
-    st.altair_chart(alt.layer(*layers).properties(height=340)
-                    .configure_view(strokeWidth=0).configure_axis(labelColor='#52606D',
-                                                                  titleColor='#52606D'),
-                    width='stretch')
+    # ---- one chart: past, accuracy check, next 13 weeks ----
+    with st.container(key='tour_chart'):
+        st.subheader('Sales and forecast')
+        chart_legend([('Past sales', C_PAST, 'line'), ('What actually sold', C_ACTUAL, 'line'),
+                      ('Forecast', C_FC, 'line'), ('Likely range (80% and 95%)', C_FC, 'band'),
+                      ('Suggested stock', C_STOCK, 'dash')])
+        both = pd.concat([tst.assign(part='check'), fut.assign(part='next')])
+        x = alt.X('week_start:T', title=None, axis=alt.Axis(format='%b %Y', grid=False))
+        tip = alt.Tooltip('week_start:T', title='Week of', format='%d %b %Y')
+        zones = pd.DataFrame({'a': [t_start, f_start],
+                              'b': [tst['week_start'].max() + pd.Timedelta(days=7),
+                                    fut['week_start'].max() + pd.Timedelta(days=7)],
+                              't': ['Accuracy check', 'Next 13 weeks']})
+        zone = alt.Chart(zones).mark_rect(color='#F4F6F9').encode(x='a:T', x2='b:T')
+        zlabel = alt.Chart(zones).mark_text(align='left', dx=4, dy=8, color='#52606D', fontSize=11,
+                                            fontWeight=600).encode(x='a:T', y=alt.value(0), text='t:N')
+        base = alt.Chart(both).encode(x=x, detail='part:N')
+        band95 = base.mark_area(opacity=0.13, color=C_FC).encode(
+            y='lo_95:Q', y2='hi_95:Q',
+            tooltip=[tip, alt.Tooltip('lo_95:Q', format=',.0f', title='Wide range, low'),
+                     alt.Tooltip('hi_95:Q', format=',.0f', title='Wide range, high')])
+        band80 = base.mark_area(opacity=0.2, color=C_FC).encode(y='lo_80:Q', y2='hi_80:Q')
+        line_fc = base.mark_line(color=C_FC, strokeWidth=2.5).encode(
+            y=alt.Y('forecast:Q', title='Units per week'),
+            tooltip=[tip, alt.Tooltip('forecast:Q', format=',.1f', title='Forecast')])
+        line_stock = base.mark_line(color=C_STOCK, strokeDash=[6, 4], strokeWidth=2).encode(
+            y='stock:Q', tooltip=[tip, alt.Tooltip('stock:Q', title='Suggested stock')])
+        line_hist = alt.Chart(past).mark_line(color=C_PAST, strokeWidth=1.6).encode(
+            x='week_start:T', y='sales:Q', tooltip=[tip, alt.Tooltip('sales:Q', title='Sold')])
+        line_act = alt.Chart(tst).mark_line(color=C_ACTUAL, strokeWidth=2,
+                                           point=alt.OverlayMarkDef(size=32)).encode(
+            x='week_start:T', y='actual:Q', tooltip=[tip, alt.Tooltip('actual:Q', title='Actually sold')])
+        st.altair_chart(alt.layer(zone, zlabel, band95, band80, line_hist, line_act, line_fc, line_stock)
+                        .properties(height=360).configure_view(strokeWidth=0)
+                        .configure_axis(labelColor='#52606D', titleColor='#52606D'), width='stretch')
+        st.caption(f'The shaded "Accuracy check" weeks replay the same method on {WINDOW_DATES["test"]}, '
+                   'which it had not seen: where orange stays under the green dashed line, the stock '
+                   'would have been enough. The forecast uses this product\'s whole sales history, with '
+                   'recent weeks counting most, and has no seasonal pattern (see Help & FAQ).')
 
     # ---- how much to trust it ----
-    hit = stock_hit_rate(service).get(cluster)
     cov = coverage[coverage['cluster_name'] == cluster].set_index('level')['coverage']
     trust = (f'**How much to trust this.** {item} is a *{cluster.lower()[:-1]}* '
              f'({CLUSTER_NOTE[cluster][0].lower() + CLUSTER_NOTE[cluster][1:]}) '
              f'Last quarter, for products like this, stock set at {pct}% covered demand in '
-             f'**{hit:.0%}** of weeks, and the wide range held real sales in {cov[0.95]:.0%} of weeks.')
+             f'**{hit[pct]:.0%}** of weeks, and the wide range held real sales in {cov[0.95]:.0%} of weeks.')
     if rel_colour == 'orange':
         st.warning(trust + ' Sales are patchy, so treat this number as a **rough guide** and '
                    'check it against what you see in store.', icon=':material/warning:')
     else:
         st.success(trust, icon=':material/verified:')
 
-    # ---- weekly table ----
-    st.subheader('Week by week')
-    table = pd.DataFrame({
-        'Week of': rows['week_start'].dt.strftime('%d %b %Y'),
-        'Expected sales': rows['forecast'].round(1),
-        'Likely range (80%)': rows['lo_80'].round(0).astype(int).astype(str) + ' to '
-                              + rows['hi_80'].round(0).astype(int).astype(str),
-        'Wide range (95%)': rows['lo_95'].round(0).astype(int).astype(str) + ' to '
-                            + rows['hi_95'].round(0).astype(int).astype(str),
-        'Suggested stock': rows['stock'],
-    })
-    if window == 'test':
-        table['Actually sold'] = rows['actual'].astype(int).values
-        gap = (rows['actual'] - rows['stock']).astype(int).values
-        table['Enough stock?'] = np.where(gap <= 0, '✓ Yes', [f'✗ Short by {g}' for g in gap])
-    st.dataframe(
-        table, hide_index=True, width='stretch',
-        column_config={
-            'Expected sales': st.column_config.NumberColumn(help='The forecast for that week.'),
-            'Likely range (80%)': st.column_config.TextColumn(
-                help='Real sales should land here about 8 weeks in 10.'),
-            'Wide range (95%)': st.column_config.TextColumn(
-                help='Real sales should land here about 19 weeks in 20.'),
-            'Suggested stock': st.column_config.NumberColumn(
-                help=f'Units to have on the shelf to cover demand in {pct}% of weeks.'),
-        })
+    # ---- weekly tables ----
+    def ranges(r):
+        return (r['lo_80'].round(0).astype(int).astype(str) + ' to ' + r['hi_80'].round(0).astype(int).astype(str),
+                r['lo_95'].round(0).astype(int).astype(str) + ' to ' + r['hi_95'].round(0).astype(int).astype(str))
+
+    cfg = {'Expected sales': st.column_config.NumberColumn(help='The forecast for that week.'),
+           'Likely range (80%)': st.column_config.TextColumn(help='Real sales should land here about 8 weeks in 10.'),
+           'Wide range (95%)': st.column_config.TextColumn(help='Real sales should land here about 19 weeks in 20.'),
+           'Suggested stock': st.column_config.NumberColumn(
+               help=f'Units to have on the shelf to cover demand in {pct}% of weeks.')}
+    st.subheader('Week by week, next 13 weeks')
+    r80, r95 = ranges(fut)
+    table = pd.DataFrame({'Week of': fut['week_start'].dt.strftime('%d %b %Y'),
+                          'Expected sales': fut['forecast'].round(1),
+                          'Likely range (80%)': r80, 'Wide range (95%)': r95,
+                          'Suggested stock': fut['stock']})
+    if on_hand is not None:
+        table['Order this week'] = ''
+        table.iloc[0, table.columns.get_loc('Order this week')] = f"{max(int(fut['stock'].iloc[0]) - int(on_hand), 0):,}"
+    st.dataframe(table, hide_index=True, width='stretch', column_config=cfg)
     st.download_button('Download weekly plan (CSV)', table.to_csv(index=False),
-                       f'{item}_{window}_stock_{pct}.csv', 'text/csv', icon=':material/download:')
+                       f'{item}_plan_{pct}.csv', 'text/csv', icon=':material/download:')
+
+    with st.expander(f'Accuracy check, week by week ({WINDOW_DATES["test"]})', icon=':material/history:'):
+        r80, r95 = ranges(tst)
+        gap = (tst['actual'] - tst['stock']).astype(int).values
+        st.dataframe(pd.DataFrame({
+            'Week of': tst['week_start'].dt.strftime('%d %b %Y'),
+            'Expected sales': tst['forecast'].round(1), 'Likely range (80%)': r80,
+            'Wide range (95%)': r95, 'Suggested stock': tst['stock'],
+            'Actually sold': tst['actual'].astype(int).values,
+            'Enough stock?': np.where(gap <= 0, '✓ Yes', [f'✗ Short by {g}' for g in gap])}),
+            hide_index=True, width='stretch', column_config=cfg)
+        sold, fsum = tst['actual'].sum(), tst['forecast'].sum()
+        miss = (fsum - sold) / sold if sold else 0
+        st.caption(f'The forecast expected {fsum:,.0f} units over these 13 weeks; {sold:,.0f} actually '
+                   f'sold ({"over" if miss > 0 else "under"} by {abs(miss):.0%}).')
 
     with st.expander('How is the suggested stock worked out?', icon=':material/calculate:'):
         st.markdown(
@@ -456,8 +529,9 @@ def plan_page():
             f'2. Look at how far real sales landed from past forecasts for products in the same '
             f'group, and take the size of miss that was only beaten {100 - pct}% of the time.\n'
             f'3. Scale that miss to this product\'s usual weekly sales, add it to the forecast, '
-            f'and round up.\n\n'
-            'It is a forecast-based suggestion. It does **not** know your stock on hand, '
+            f'and round up.\n'
+            f'4. If you enter units on hand, the order is the shelf target minus what you have.\n\n'
+            'It is a forecast-based suggestion. It does **not** know about deliveries on the way, '
             'delivery times or case sizes, and it does not plan for promotions or holidays.')
 
 
@@ -631,14 +705,26 @@ FAQ = [
      'The box tells you how big the buffer is.'),
     ('Can I add the weekly stock numbers together?',
      'No. Each week is planned on its own. Adding them up would overstate what you need for the '
-     'quarter. Use *Expected sales, 13 weeks* for a quarter total.'),
-    ('What is the difference between "Next 13 weeks" and "Last 13 weeks"?',
-     '*Next 13 weeks* is the forecast to plan with (21 May - 13 Aug 2016). *Last 13 weeks* '
-     'replays the forecast on weeks that already happened (20 Feb - 14 May 2016) so you can see '
-     'how close it was.'),
-    ('Why is the forecast a flat line?',
-     'The methods that worked best here give one steady weekly number. They do not try to guess '
-     'holiday or promotion spikes, so plan those separately.'),
+     'quarter. Use *Expected sales, next 13 weeks* for a quarter total.'),
+    ('What is the shaded "Accuracy check" part of the chart?',
+     'It replays the same forecast on 13 weeks that already happened (20 Feb - 14 May 2016), which '
+     'the method had not seen. Orange is what really sold. Where orange stays under the green dashed '
+     'line, the suggested stock would have been enough. The unshaded part on the right is the '
+     'forecast to plan with (21 May - 13 Aug 2016).'),
+    ('Does the forecast take seasons into account?',
+     'No. It is a smoothed average of the product\'s whole sales history, with recent weeks counting '
+     'most, so it is not based only on the last 13 weeks. We also tested Prophet with a yearly '
+     'pattern: it was less accurate than the smoothed averages in every product group, so the app '
+     'does not use it. That is why the forecast is a flat line. Plan holidays and promotions '
+     'separately.'),
+    ('How do I get an order quantity?',
+     'Type what you have now in **Units on hand now**. The blue box then says how much to order: '
+     'the shelf target minus what you have. It does not know about deliveries already on the way, '
+     'delivery times or case sizes, so round to your case pack.'),
+    ('Which safety level should I pick?',
+     'Use **Compare safety levels**. It shows the stock each level needs and how often it would '
+     'have been enough. If going higher adds a lot of stock for little extra coverage, the app '
+     'shows an overstock warning. 95% is a sensible default for most products.'),
     ('Why do some products say "Rough guide"?',
      'Slow sellers often go weeks with no sales, then sell a few. That is hard to predict, so their '
      'ranges are wide. Use the number as a starting point and check it against the shelf.'),
@@ -646,8 +732,8 @@ FAQ = [
      'See *Forecast accuracy*. In short: the methods used here beat both simply repeating last '
      'week and the more complex Prophet model in every product group.'),
     ('Does it know what is in stock right now?',
-     'No. It has no inventory, delivery-time or case-size data. It answers "how much will '
-     'likely sell", not "how much to order today".'),
+     'No. It only knows what you type in **Units on hand now**. It has no delivery-time or '
+     'case-size data.'),
     ('Can I save the numbers?',
      'Yes. Use **Download weekly plan (CSV)** under the weekly table. It opens in Excel or '
      'Google Sheets.'),
@@ -660,6 +746,8 @@ GLOSSARY = [
     ('Likely range (80%)', 'Where real sales should land about 8 weeks in 10.'),
     ('Wide range (95%)', 'Where real sales should land about 19 weeks in 20.'),
     ('Suggested stock', 'Forecast plus a safety buffer, rounded up.'),
+    ('Order', 'Suggested stock minus the units on hand you enter.'),
+    ('Accuracy check', 'The forecast replayed on 13 past weeks it had not seen, to show how it did.'),
     ('Cover demand in X% of weeks', 'How often the suggested stock should be enough (the "service level").'),
     ('Sales pattern / product group', 'One of four groups of products that sell in a similar way (a "cluster").'),
     ('Smoothed average (SBA)', 'A method that averages past sales and handles weeks with no sales well.'),
@@ -687,12 +775,13 @@ def help_page():
         '1. Open **Plan stock for a product** and pick a product.\n'
         '2. Set **Cover demand in**. 95% of weeks is a sensible default.\n'
         '3. Read the **blue box**: units to keep on the shelf each week.\n'
-        '4. Optional: switch **Show** to *Last 13 weeks* to see how the forecast did before.\n'
-        '5. Optional: **Download weekly plan (CSV)** to keep the numbers.')
+        '4. Optional: enter **Units on hand now** to get an order quantity.\n'
+        '5. Optional: check **Compare safety levels** and the shaded *Accuracy check* on the chart.\n'
+        '6. Optional: **Download weekly plan (CSV)** to keep the numbers.')
 
     st.subheader('Reading the chart')
     chart_legend([('Past sales', C_PAST, 'line'), ('Forecast', C_FC, 'line'),
-                  ('What actually sold (accuracy check only)', C_ACTUAL, 'line'),
+                  ('What actually sold (in the accuracy check)', C_ACTUAL, 'line'),
                   ('Likely range', C_FC, 'band'), ('Suggested stock', C_STOCK, 'dash')])
     st.markdown(':gray[Colour labels: **green** = most reliable, **blue** = fairly reliable, '
                 '**orange** = rough guide. Each label also has an icon and words, so colour is '
@@ -712,7 +801,7 @@ def help_page():
         '- **One store only.** The method should carry over to other stores, but only CA_1 is shown.\n'
         '- **Groups overlap.** The four groups are useful but not sharply separated '
         '(silhouette about 0.2-0.3); two are partly volume tiers.\n'
-        '- **No inventory data.** Suggestions ignore stock on hand, delivery times and case packs.\n'
+        '- **No inventory feed.** It only knows the units on hand you type in, not deliveries, delivery times or case packs.\n'
         '- **Flat forecasts.** Holidays and promotions inside the 13 weeks are not anticipated.\n'
         '- **Ranges are set per group**, so a single product can be more or less predictable '
         'than its group.')
