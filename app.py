@@ -124,15 +124,19 @@ def load_data():
     return fc, qt, hist, metrics, coverage, chosen, clusters, features, items
 
 
-def error_quantile(qt, window, config, cluster, service):
-    """Service-level quantile of past (actual - forecast) / scale for this model and cluster."""
+def error_quantile(qt, window, config, cluster, service, band=None):
+    """Service-level quantile of past (actual - forecast) / scale for this model, cluster and band."""
     q = qt[(qt['window'] == window) & (qt['config'] == config) & (qt['cluster_name'] == cluster)]
+    if band is not None and 'band' in q:
+        q = q[q['band'] == band]
+    q = q.sort_values('q')
     return float(np.interp(service, q['q'], q['value']))
 
 
 def stock_levels(rows, qt, window, service):
     """Stock = forecast + service-level error quantile x item scale, rounded up, never below 0."""
-    v = error_quantile(qt, window, rows['config'].iloc[0], rows['cluster_name'].iloc[0], service)
+    band = rows['band'].iloc[0] if 'band' in rows else None
+    v = error_quantile(qt, window, rows['config'].iloc[0], rows['cluster_name'].iloc[0], service, band)
     return np.ceil(np.maximum(rows['forecast'] + v * rows['scale'], 0)).astype(int)
 
 
@@ -142,10 +146,11 @@ def stock_hit_rate(service):
     Test-period error quantiles come from earlier (validation) quarters, so this is out of sample."""
     fc, qt = load_data()[:2]
     test = fc[fc['window'] == 'test'].copy()
-    qv = (qt[qt['window'] == 'test'].groupby(['config', 'cluster_name'])
+    keys = ['config', 'cluster_name'] + (['band'] if 'band' in qt and 'band' in test else [])
+    qv = (qt[qt['window'] == 'test'].sort_values('q').groupby(keys)
           .apply(lambda g: np.interp(service, g['q'], g['value']), include_groups=False)
           .rename('qv').reset_index())
-    test = test.merge(qv, on=['config', 'cluster_name'])
+    test = test.merge(qv, on=keys)
     test['stock'] = np.ceil(np.maximum(test['forecast'] + test['qv'] * test['scale'], 0))
     return (test['actual'] <= test['stock']).groupby(test['cluster_name']).mean()
 
@@ -526,9 +531,10 @@ def plan_page():
     with st.expander('How is the suggested stock worked out?', icon=':material/calculate:'):
         st.markdown(
             f'1. Start from the **forecast** for the week.\n'
-            f'2. Look at how far real sales landed from past forecasts for products in the same '
-            f'group, and take the size of miss that was only beaten {100 - pct}% of the time.\n'
-            f'3. Scale that miss to this product\'s usual weekly sales, add it to the forecast, '
+            f'2. Look at how far real sales landed from past forecasts for similar products (same '
+            f'group, similar week-to-week swing), and take the size of miss that was only beaten '
+            f'{100 - pct}% of the time.\n'
+            f'3. Scale that miss to this product\'s usual week-to-week swing, add it to the forecast, '
             f'and round up.\n'
             f'4. If you enter units on hand, the order is the shelf target minus what you have.\n\n'
             'It is a forecast-based suggestion. It does **not** know about deliveries on the way, '
@@ -608,8 +614,8 @@ def groups_page():
         color='#9AA5B1', strokeDash=[4, 4]).encode(x=alt.X('x:Q', scale=dom), y=alt.Y('y:Q', scale=dom))
     st.altair_chart((diag + chart).properties(height=320).configure_view(strokeWidth=0), width='stretch')
     st.caption('Above the line: the range was a little wider than needed (safe side). Below it: '
-               'too narrow. Ranges for slow, intermittent sellers are very wide compared with '
-               'their sales, which is why they are labelled a rough guide.')
+               'too narrow. A group whose ranges are very wide compared with its sales is '
+               'labelled a rough guide.')
 
 
 # ---------------- page 3: forecast accuracy ----------------
@@ -803,8 +809,8 @@ def help_page():
         '(silhouette about 0.2-0.3); two are partly volume tiers.\n'
         '- **No inventory feed.** It only knows the units on hand you type in, not deliveries, delivery times or case packs.\n'
         '- **Flat forecasts.** Holidays and promotions inside the 13 weeks are not anticipated.\n'
-        '- **Ranges are set per group**, so a single product can be more or less predictable '
-        'than its group.')
+        '- **Ranges are set per group and swing band**, so a single product can still be more or '
+        'less predictable than the products it is pooled with.')
 
 
 # ---------------- navigation ----------------
