@@ -160,7 +160,7 @@ def reliability(cluster):
     w = coverage[(coverage['cluster_name'] == cluster) & (coverage['level'] == 0.95)]['rel_width'].iloc[0]
     if w < 2.5:
         return 'Most reliable', 'green', ':material/verified:'
-    if w < 4.5:
+    if w < 3.5:
         return 'Fairly reliable', 'blue', ':material/check_circle:'
     return 'Rough guide', 'orange', ':material/warning:'
 
